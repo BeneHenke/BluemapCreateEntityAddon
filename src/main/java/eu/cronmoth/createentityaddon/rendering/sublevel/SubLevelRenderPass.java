@@ -4,14 +4,14 @@ import com.flowpowered.math.vector.Vector3i;
 import de.bluecolored.bluemap.core.map.TextureGallery;
 import de.bluecolored.bluemap.core.map.TileMetaConsumer;
 import de.bluecolored.bluemap.core.map.hires.ArrayTileModel;
-import de.bluecolored.bluemap.core.map.hires.HiresModelRenderer;
-import de.bluecolored.bluemap.core.map.hires.MaxCapacityReachedException;
 import de.bluecolored.bluemap.core.map.hires.PRBMWriter;
+import de.bluecolored.bluemap.core.map.hires.RenderPass;
+import de.bluecolored.bluemap.core.map.hires.RenderPassType;
 import de.bluecolored.bluemap.core.map.hires.RenderSettings;
-import de.bluecolored.bluemap.core.map.hires.TileModel;
 import de.bluecolored.bluemap.core.map.hires.TileModelView;
 import de.bluecolored.bluemap.core.map.hires.block.BlockStateModelRenderer;
 import de.bluecolored.bluemap.core.resources.pack.resourcepack.ResourcePack;
+import de.bluecolored.bluemap.core.util.Key;
 import de.bluecolored.bluemap.core.util.math.Color;
 import de.bluecolored.bluemap.core.util.math.MatrixM4f;
 import de.bluecolored.bluemap.core.world.World;
@@ -32,18 +32,22 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 /**
- * Renders the vanilla tile and then adds every Sable sub-level whose world position lies
- * inside the tile. Installed over the map's own renderer by {@link SubLevelInstaller}.
+ * Render pass that adds every Sable sub-level whose world position lies inside the tile.
+ * Registered in {@link RenderPassType#REGISTRY}, which BlueMap runs for every tile after the block and entity passes.
  */
-public class SubLevelHiresModelRenderer extends HiresModelRenderer {
+public class SubLevelRenderPass implements RenderPass {
+
+    public static final RenderPassType TYPE = new RenderPassType.Impl(
+            new Key("aeronautics", "sub_levels"),
+            SubLevelRenderPass::new
+    );
 
     private final ResourcePack resourcePack;
     private final RenderSettings renderSettings;
     private final ThreadLocal<BlockStateModelRenderer> blockRenderer;
     private final ContraptionEntityRenderer contraptionRenderer;
 
-    public SubLevelHiresModelRenderer(ResourcePack resourcePack, TextureGallery textureGallery, RenderSettings renderSettings) {
-        super(resourcePack, textureGallery, renderSettings);
+    public SubLevelRenderPass(ResourcePack resourcePack, TextureGallery textureGallery, RenderSettings renderSettings) {
         this.resourcePack = resourcePack;
         this.renderSettings = renderSettings;
         this.blockRenderer = ThreadLocal.withInitial(() -> new BlockStateModelRenderer(resourcePack, textureGallery, renderSettings));
@@ -51,52 +55,50 @@ public class SubLevelHiresModelRenderer extends HiresModelRenderer {
     }
 
     @Override
-    public void render(World world, Vector3i modelMin, Vector3i modelMax, TileModel tileModel, TileMetaConsumer tileMetaConsumer) {
-        super.render(world, modelMin, modelMax, tileModel, tileMetaConsumer);
+    public void render(World world, Vector3i modelMin, Vector3i modelMax, Vector3i modelAnchor, TileModelView tileModel, TileMetaConsumer tileMetaConsumer) {
         if (!(world instanceof MCAWorld mcaWorld)) return;
 
         List<SubLevelData> ships = SubLevelStore.get(
                 mcaWorld.getDimensionFolder().resolve("sublevels"), world.getDimensionType().getMinY());
-        if (ships.isEmpty()) return;
 
-        try {
-            boolean bakeIntoMap = CreateEntityAddon.config == null
-                    || CreateEntityAddon.config.isBakeSableSublevelsIntoMap();
+        boolean bakeIntoMap = CreateEntityAddon.config == null
+                || CreateEntityAddon.config.isBakeSableSublevelsIntoMap();
 
-            for (SubLevelData ship : ships) {
+        for (SubLevelData ship : ships) {
+            int x = (int) Math.floor(ship.position[0]);
+            int z = (int) Math.floor(ship.position[2]);
+            if (x < modelMin.getX() || x > modelMax.getX() || z < modelMin.getZ() || z > modelMax.getZ()) continue;
 
-                if (!bakeIntoMap) {
-                    ArrayTileModel arrayTileModel = new ArrayTileModel(100);
-                    TileModelView tileModelView = new TileModelView(arrayTileModel);
-                    tileModel = tileModelView.getTileModel();
-                }
-
-                int x = (int) Math.floor(ship.position[0]);
-                int z = (int) Math.floor(ship.position[2]);
-                if (x < modelMin.getX() || x > modelMax.getX() || z < modelMin.getZ() || z > modelMax.getZ()) continue;
-                renderShip(world, ship, new Vector3i(modelMin.getX(), 0, modelMin.getZ()), new TileModelView(tileModel), bakeIntoMap);
-
-                if (!bakeIntoMap) {
-                    String workingDir = System.getProperty("user.dir");
-                    Path dir = Path.of(workingDir, CreateEntityAddon.config.getSublevelsDirectory());
-                    Path filePath = dir.resolve("sublevel_" + ship.uuid + ".prbm");
-                    try {
-                        Files.createDirectories(filePath.getParent());
-                        try (OutputStream outputStream = new FileOutputStream(filePath.toFile())) {
-                            new PRBMWriter(outputStream).write((ArrayTileModel) tileModel);
-                        }
-                    } catch (IOException e) {
-                        throw new RuntimeException(e);
-                    }
-                }
+            ArrayTileModel arrayTileModel = null;
+            TileModelView target = tileModel;
+            if (!bakeIntoMap) {
+                arrayTileModel = new ArrayTileModel(100);
+                target = new TileModelView(arrayTileModel);
             }
+
+            renderShip(world, ship, modelAnchor, target, bakeIntoMap);
 
             if (!bakeIntoMap) {
-                cleanupStaleSublevelFiles(ships);
+                writeSublevelFile(arrayTileModel, ship);
             }
-        } catch (MaxCapacityReachedException ex) {
-            AddonLog.warnOnce("max-capacity-reached",
-                    "one or more map-tiles are too complex to be completed (@~ %s to %s): %s".formatted(modelMin, modelMax, ex));
+        }
+
+        if (!bakeIntoMap) {
+            cleanupStaleSublevelFiles(ships);
+        }
+    }
+
+    private void writeSublevelFile(ArrayTileModel tileModel, SubLevelData ship) {
+        String workingDir = System.getProperty("user.dir");
+        Path dir = Path.of(workingDir, CreateEntityAddon.config.getSublevelsDirectory());
+        Path filePath = dir.resolve("sublevel_" + ship.uuid + ".prbm");
+        try {
+            Files.createDirectories(filePath.getParent());
+            try (OutputStream outputStream = new FileOutputStream(filePath.toFile())) {
+                new PRBMWriter(outputStream).write(tileModel);
+            }
+        } catch (IOException e) {
+            AddonLog.warn("failed to write sub-level file " + filePath);
         }
     }
 
