@@ -53,6 +53,7 @@ public class CreateEntityAddon implements Runnable {
         ResourcePack.Extension.REGISTRY.register(TrackMeshExtension.TYPE);
         BlockRendererType.REGISTRY.register(ChainConveyorRenderer.TYPE);
         BlockEntityType.REGISTRY.register(new BlockEntityType.Impl(new Key("create", "chain_conveyor"), ChainConveyorEntity.class));
+        BlockEntityType.REGISTRY.register(new BlockEntityType.Impl(new Key("createcasing", "chain_conveyor"), ChainConveyorEntity.class));
         //Display Board
         ResourcePack.Extension.REGISTRY.register(FontAtlasExtension.TYPE);
         ResourcePack.Extension.REGISTRY.register(LangExtension.TYPE);
