@@ -6,20 +6,26 @@ import de.bluecolored.bluemap.core.map.TileMetaConsumer;
 import de.bluecolored.bluemap.core.map.hires.*;
 import de.bluecolored.bluemap.core.map.hires.block.BlockStateModelRenderer;
 import de.bluecolored.bluemap.core.resources.pack.resourcepack.ResourcePack;
+import de.bluecolored.bluemap.core.resources.pack.resourcepack.blockstate.Variant;
 import de.bluecolored.bluemap.core.util.math.Color;
 import de.bluecolored.bluemap.core.util.math.MatrixM4f;
+import de.bluecolored.bluemap.core.world.Chunk;
 import de.bluecolored.bluemap.core.world.World;
+import de.bluecolored.bluemap.core.world.block.Block;
 import de.bluecolored.bluemap.core.world.block.BlockNeighborhood;
 import de.bluecolored.bluemap.core.world.mca.MCAWorld;
 import eu.cronmoth.createentityaddon.AddonLog;
 import eu.cronmoth.createentityaddon.CreateEntityAddon;
 import eu.cronmoth.createentityaddon.rendering.contraptions.ContraptionEntityRenderer;
+import eu.cronmoth.createentityaddon.rendering.tracks.TrackRenderer;
+import eu.cronmoth.createentityaddon.rendering.tracks.entitymodel.TrackEntity;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -35,6 +41,7 @@ public class SubLevelHiresModelRenderer extends HiresModelRenderer {
     private final RenderSettings renderSettings;
     private final ThreadLocal<BlockStateModelRenderer> blockRenderer;
     private final ContraptionEntityRenderer contraptionRenderer;
+    private final ThreadLocal<TrackRenderer> trackRenderer;
 
     public SubLevelHiresModelRenderer(ResourcePack resourcePack, TextureGallery textureGallery, RenderSettings renderSettings) {
         super(resourcePack, textureGallery, renderSettings);
@@ -42,11 +49,21 @@ public class SubLevelHiresModelRenderer extends HiresModelRenderer {
         this.renderSettings = renderSettings;
         this.blockRenderer = ThreadLocal.withInitial(() -> new BlockStateModelRenderer(resourcePack, textureGallery, renderSettings));
         this.contraptionRenderer = new ContraptionEntityRenderer(resourcePack, textureGallery, renderSettings);
+        this.trackRenderer = ThreadLocal.withInitial(() -> new TrackRenderer(resourcePack, textureGallery, renderSettings));
     }
 
     @Override
     public void render(World world, Vector3i modelMin, Vector3i modelMax, TileModel tileModel, TileMetaConsumer tileMetaConsumer) {
-        super.render(world, modelMin, modelMax, tileModel, tileMetaConsumer);
+        TrackRenderer.TILE_BOUNDS.set(new int[]{modelMin.getX(), modelMin.getZ(), modelMax.getX(), modelMax.getZ()});
+        try {
+            super.render(world, modelMin, modelMax, tileModel, tileMetaConsumer);
+            renderForeignTrackCurves(world, modelMin, modelMax, tileModel);
+        } catch (MaxCapacityReachedException ex) {
+            AddonLog.warnOnce("max-capacity-reached",
+                    "one or more map-tiles are too complex to be completed (@~ %s to %s): %s".formatted(modelMin, modelMax, ex));
+        } finally {
+            TrackRenderer.TILE_BOUNDS.remove();
+        }
         if (!(world instanceof MCAWorld mcaWorld)) return;
 
         List<SubLevelData> ships = SubLevelStore.get(
@@ -91,6 +108,57 @@ public class SubLevelHiresModelRenderer extends HiresModelRenderer {
         } catch (MaxCapacityReachedException ex) {
             AddonLog.warnOnce("max-capacity-reached",
                     "one or more map-tiles are too complex to be completed (@~ %s to %s): %s".formatted(modelMin, modelMax, ex));
+        }
+    }
+
+    /**
+     * Draws the pieces of bezier track connections that run through this tile but belong to a
+     * track block outside it. {@code super.render} only meets the blocks inside the tile, and with
+     * {@link TrackRenderer#TILE_BOUNDS} set those draw just their in-tile pieces, so every tile
+     * looks for owner blocks within {@link TrackRenderer#MAX_CONNECTION_REACH} of its edges.
+     */
+    private void renderForeignTrackCurves(World world, Vector3i modelMin, Vector3i modelMax, TileModel tileModel) {
+        int reach = TrackRenderer.MAX_CONNECTION_REACH;
+        int minX = modelMin.getX(), minZ = modelMin.getZ(), maxX = modelMax.getX(), maxZ = modelMax.getZ();
+        List<TrackEntity> tracks = new ArrayList<>();
+        for (int cx = (minX - reach) >> 4; cx <= (maxX + reach) >> 4; cx++) {
+            for (int cz = (minZ - reach) >> 4; cz <= (maxZ + reach) >> 4; cz++) {
+                Chunk chunk = world.getChunk(cx, cz);
+                chunk.iterateBlockEntities(be -> {
+                    if (!(be instanceof TrackEntity track)) return;
+                    if (track.getConnections() == null || track.getConnections().isEmpty()) return;
+                    int x = track.getX(), z = track.getZ();
+                    if (x >= minX && x <= maxX && z >= minZ && z <= maxZ) return; // drawn by super.render
+                    if (x < minX - reach || x > maxX + reach || z < minZ - reach || z > maxZ + reach) return;
+                    tracks.add(track);
+                });
+            }
+        }
+        if (tracks.isEmpty()) return;
+
+        TrackRenderer renderer = trackRenderer.get();
+        TileModelView view = new TileModelView(tileModel);
+        BlockNeighborhood block = new BlockNeighborhood(new Block(world, 0, 0, 0), resourcePack, renderSettings, world.getDimensionType());
+        List<Variant> variants = new ArrayList<>();
+        for (TrackEntity track : tracks) {
+            int x = track.getX(), y = track.getY(), z = track.getZ();
+            block.set(x, y, z);
+            var blockState = resourcePack.getBlockState(block.getBlockState());
+            if (blockState == null) continue;
+            variants.clear();
+            blockState.forEach(block.getBlockState(), x, y, z, variants::add);
+            Variant variant = variants.stream()
+                    .filter(v -> v.getRenderer() == TrackRenderer.TYPE)
+                    .findFirst().orElse(null);
+            if (variant == null) continue;
+
+            // ObjMeshRenderer.emit re-initializes the view per mesh: restore the start so the
+            // translate below moves every emitted piece, not just the last one
+            int start = tileModel.size();
+            view.initialize(start);
+            renderer.renderCurves(block, variant, view);
+            view.initialize(start);
+            view.translate(x - minX, y, z - minZ);
         }
     }
 
