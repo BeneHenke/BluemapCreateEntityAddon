@@ -68,6 +68,18 @@ public class TrackRenderer implements BlockRenderer {
      */
     private static final float CURVE_AO = 0.7f;
 
+    /**
+     * World-space column bounds {@code {minX, minZ, maxX, maxZ}} (inclusive) of the hires tile being
+     * rendered on this thread, or {@code null} to draw whole connections. While set, a bezier
+     * connection only emits the pieces whose midpoint lies in those columns; the tiles it runs
+     * through draw the rest via {@link #renderCurves}. Without it a long connection lives entirely
+     * in its owner block's tile and vanishes whenever the web app unloads that tile.
+     */
+    public static final ThreadLocal<int[]> TILE_BOUNDS = new ThreadLocal<>();
+
+    /** How far a bezier connection can reach from its owner block: create's 128 max length plus slack. */
+    public static final int MAX_CONNECTION_REACH = 136;
+
     private final ResourceModelRenderer modelRenderer;
     private final ResourcePack resourcePack;
     private final TextureGallery textureGallery;
@@ -121,8 +133,26 @@ public class TrackRenderer implements BlockRenderer {
             blockModel.initialize(modelStart);
         }
 
+        renderConnections(model);
+    }
+
+    /**
+     * Emits only the bezier connections of the track at {@code block}, clipped to
+     * {@link #TILE_BOUNDS} - no block model. For tiles a connection runs through but whose owner
+     * block lies elsewhere. Like {@link #render}, positions are block-relative.
+     */
+    public void renderCurves(BlockNeighborhood block, Variant variant, TileModelView tileModel) {
+        this.block = block;
+        this.blockModel = tileModel;
+        int modelStart = blockModel.getStart();
+        renderConnections(TrackModel.of(variant.getModel().getFormatted()));
+        blockModel.initialize(modelStart);
+    }
+
+    private void renderConnections(TrackModel model) {
         if (!(block.getBlockEntity() instanceof TrackEntity entity)) return;
         if (entity.getConnections() == null) return;
+        int[] clip = TILE_BOUNDS.get();
 
         for (Connection c : entity.getConnections()) {
             List<Positions> pos = c.getPos();
@@ -147,10 +177,10 @@ public class TrackRenderer implements BlockRenderer {
 
             String material = c.getMaterial();
             if (material != null && material.contains("monorail")) {
-                renderMonorailConnection(samples);
+                renderMonorailConnection(samples, clip);
             } else {
                 Gauge gauge = gauge(model);
-                if (gauge != null) renderConnection(samples, materialTextures(material), gauge, CURVE_AO);
+                if (gauge != null) renderConnection(samples, materialTextures(material), gauge, CURVE_AO, clip);
             }
         }
     }
@@ -298,13 +328,13 @@ public class TrackRenderer implements BlockRenderer {
         }
 
         // same OBJ-tiled pieces as the bezier curves, so the same side-face AO applies
-        renderConnection(samples, materialTextures(model.material()), gauge, CURVE_AO);
+        renderConnection(samples, materialTextures(model.material()), gauge, CURVE_AO, null);
         return true;
     }
 
 
     /** Port of {@code SegmentAngles} + {@code renderBezierTurn}: tie + left/right rail per segment. */
-    private void renderConnection(BezierCurve.Sample[] samples, int[] tex, Gauge gauge, float ao) {
+    private void renderConnection(BezierCurve.Sample[] samples, int[] tex, Gauge gauge, float ao, int[] clip) {
         int segments = samples.length - 1;
         Vector3d[] railL = new Vector3d[segments + 1];
         Vector3d[] railR = new Vector3d[segments + 1];
@@ -319,6 +349,7 @@ public class TrackRenderer implements BlockRenderer {
         }
 
         for (int i = 1; i <= segments; i++) {
+            if (!inTile(mid[i - 1], mid[i], clip)) continue;
             boolean end = i == segments;
             int[] light = sampleLight(mid[i]);
 
@@ -345,7 +376,7 @@ public class TrackRenderer implements BlockRenderer {
      * rail normal. The three pieces are SnR's own {@code segment_*} models read via {@link MonorailBeam}
      * ({@code uv/16}, matching how bluemap samples the straight monorail block).
      */
-    private void renderMonorailConnection(BezierCurve.Sample[] samples) {
+    private void renderMonorailConnection(BezierCurve.Sample[] samples, int[] clip) {
         int segments = samples.length - 1;
         if (segments < 1) return;
         ensureMonorailMeshes();
@@ -369,6 +400,7 @@ public class TrackRenderer implements BlockRenderer {
 
             Vector3d beam = top[i].add(bottom[i]).mul(0.5);
             Vector3d prevBeam = top[i - 1].add(bottom[i - 1]).mul(0.5);
+            if (!inTile(prevBeam, beam, clip)) continue;
             beamPiece(monoMiddle, prevBeam, BezierCurve.getModelAngles(normal, beam.sub(prevBeam)), pieceY, 1f, light, tex);
 
             for (boolean isTop : new boolean[]{true, false}) {
@@ -418,6 +450,18 @@ public class TrackRenderer implements BlockRenderer {
                         (float) Math.toDegrees(angles[1]),
                         (float) Math.toDegrees(angles[2]))
                 .translate((float) anchor.getX(), (float) anchor.getY() + CURVE_LIFT, (float) anchor.getZ());
+    }
+
+    /**
+     * Whether the piece between block-relative {@code a} and {@code b} belongs to the tile in
+     * {@code clip}: its midpoint's world column lies inside. Tiles share no columns, so every piece
+     * lands in exactly one tile. {@code null} keeps everything.
+     */
+    private boolean inTile(Vector3d a, Vector3d b, int[] clip) {
+        if (clip == null) return true;
+        int x = block.getX() + (int) Math.floor((a.getX() + b.getX()) * 0.5);
+        int z = block.getZ() + (int) Math.floor((a.getZ() + b.getZ()) * 0.5);
+        return x >= clip[0] && z >= clip[1] && x <= clip[2] && z <= clip[3];
     }
 
     private void emit(ObjMesh mesh, MatrixM4f pose, int[] light, int[] tex, float ao) {
