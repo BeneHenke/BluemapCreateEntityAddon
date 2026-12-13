@@ -84,7 +84,7 @@ public class TrackRenderer implements BlockRenderer {
     private final ResourcePack resourcePack;
     private final TextureGallery textureGallery;
 
-    private BlockNeighborhood block;
+    private ExtendedBlock block;
     private TileModelView blockModel;
 
     /** track material id ({@code create:standard}, {@code railways:acacia}, ...) -&gt; [track, mip, crossing] texture ids. */
@@ -124,7 +124,7 @@ public class TrackRenderer implements BlockRenderer {
             blockModel.initialize(modelStart);
         } else if (model.isDiagonal() && model.isNarrowOrWide() && renderDiagonalBlock(model)) {
             blockModel.initialize(modelStart);
-        } else if (renderCross(model, variant, blockColor)) {
+        } else if (renderCross(block, model, variant, blockColor)) {
             // a crossing is the union of two ordinary shapes - each half via its own path
             blockModel.initialize(modelStart);
         } else {
@@ -141,7 +141,7 @@ public class TrackRenderer implements BlockRenderer {
      * {@link #TILE_BOUNDS} - no block model. For tiles a connection runs through but whose owner
      * block lies elsewhere. Like {@link #render}, positions are block-relative.
      */
-    public void renderCurves(BlockNeighborhood block, Variant variant, TileModelView tileModel) {
+    public void renderCurves(ExtendedBlock block, Variant variant, TileModelView tileModel) {
         this.block = block;
         this.blockModel = tileModel;
         int modelStart = blockModel.getStart();
@@ -281,7 +281,7 @@ public class TrackRenderer implements BlockRenderer {
      * have no {@code .obj}). {@code cross_ortho} is a real box model and goes through the straight
      * branch instead. Returns {@code false} if {@code modelPath} is not a diagonal crossing.
      */
-    private boolean renderCross(TrackModel model, Variant variant, Color blockColor) {
+    private boolean renderCross(BlockNeighborhood block, TrackModel model, Variant variant, Color blockColor) {
         String[] halves = switch (model.shape()) {
             case "cross_diag"  -> new String[]{"diag", "diag_2"};
             case "cross_d1_xo" -> new String[]{"x_ortho", "diag"};

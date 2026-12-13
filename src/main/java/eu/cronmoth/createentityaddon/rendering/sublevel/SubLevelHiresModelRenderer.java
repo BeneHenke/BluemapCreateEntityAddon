@@ -13,6 +13,7 @@ import de.bluecolored.bluemap.core.world.Chunk;
 import de.bluecolored.bluemap.core.world.World;
 import de.bluecolored.bluemap.core.world.block.Block;
 import de.bluecolored.bluemap.core.world.block.BlockNeighborhood;
+import de.bluecolored.bluemap.core.world.block.ExtendedBlock;
 import de.bluecolored.bluemap.core.world.mca.MCAWorld;
 import eu.cronmoth.createentityaddon.AddonLog;
 import eu.cronmoth.createentityaddon.CreateEntityAddon;
@@ -138,7 +139,9 @@ public class SubLevelHiresModelRenderer extends HiresModelRenderer {
 
         TrackRenderer renderer = trackRenderer.get();
         TileModelView view = new TileModelView(tileModel);
-        BlockNeighborhood block = new BlockNeighborhood(new Block(world, 0, 0, 0), resourcePack, renderSettings, world.getDimensionType());
+        // Sparse owners can share the same low three bits on every axis. BlockNeighborhood.set
+        // would then keep the previous owner (or the initial origin) and skip a curve.
+        ExtendedBlock block = new ExtendedBlock(new Block(world, 0, 0, 0), resourcePack, renderSettings, world.getDimensionType());
         List<Variant> variants = new ArrayList<>();
         for (TrackEntity track : tracks) {
             int x = track.getX(), y = track.getY(), z = track.getZ();
