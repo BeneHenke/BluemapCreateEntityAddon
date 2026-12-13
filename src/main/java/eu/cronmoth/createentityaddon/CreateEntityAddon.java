@@ -22,6 +22,7 @@ import eu.cronmoth.createentityaddon.rendering.displayboard.entitymodel.DisplayB
 import eu.cronmoth.createentityaddon.rendering.sublevel.SubLevelInstaller;
 import eu.cronmoth.createentityaddon.rendering.text.FontAtlasExtension;
 import eu.cronmoth.createentityaddon.rendering.text.LangExtension;
+import eu.cronmoth.createentityaddon.rendering.tracks.TrackClipInstaller;
 import eu.cronmoth.createentityaddon.rendering.tracks.TrackMeshExtension;
 import eu.cronmoth.createentityaddon.rendering.tracks.TrackRenderer;
 import eu.cronmoth.createentityaddon.rendering.tracks.entitymodel.TrackEntity;
@@ -104,6 +105,11 @@ public class CreateEntityAddon implements Runnable {
                         SubLevelInstaller.install(map);
                     } catch (Throwable t) {
                         AddonLog.error("failed to enable sub-level rendering for map " + map.getId(), t);
+                    }
+                    try {
+                        TrackClipInstaller.install(map);
+                    } catch (Throwable t) {
+                        AddonLog.error("failed to enable track curve tile-clipping for map " + map.getId(), t);
                     }
                 }
             });
