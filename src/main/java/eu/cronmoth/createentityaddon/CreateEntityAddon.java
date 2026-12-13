@@ -23,6 +23,7 @@ import eu.cronmoth.createentityaddon.rendering.displayboard.entitymodel.DisplayB
 import eu.cronmoth.createentityaddon.rendering.sublevel.SubLevelRenderPass;
 import eu.cronmoth.createentityaddon.rendering.text.FontAtlasExtension;
 import eu.cronmoth.createentityaddon.rendering.text.LangExtension;
+import eu.cronmoth.createentityaddon.rendering.tracks.TrackCurveRenderPass;
 import eu.cronmoth.createentityaddon.rendering.tracks.TrackMeshExtension;
 import eu.cronmoth.createentityaddon.rendering.tracks.TrackRenderer;
 import eu.cronmoth.createentityaddon.rendering.tracks.entitymodel.TrackEntity;
@@ -61,6 +62,7 @@ public class CreateEntityAddon implements Runnable {
         BlockRendererType.REGISTRY.register(DisplayBoardTextRenderer.TYPE);
         BlockEntityType.REGISTRY.register(new BlockEntityType.Impl(new Key("create", "flap_display"), DisplayBoardEntity.class));
         RenderPassType.REGISTRY.register(SubLevelRenderPass.TYPE);
+        RenderPassType.REGISTRY.register(TrackCurveRenderPass.TYPE);
     }
 
     @Override
